@@ -48,9 +48,12 @@ Establishes a WebSocket connection to the specified URL.
   - `reconnect_timeout` (number): Reconnect interval in milliseconds
     (default: 0, meaning automatic reconnection is **disabled**). Set a
     non-zero value to enable it.
-  - `ssl_verify` (bool): Verify SSL certificates (default: true)
-  - `ca_cert` (string): Path to custom CA certificate **file** for self-signed
-    servers. Setting it also skips hostname verification.
+  - `ssl_verify` (bool): Verify the certificate chain and that the
+    certificate names the host of the URL, as a DNS name or, for an address
+    literal, as an IP address (default: true)
+  - `ca_cert` (string): Path to a custom CA certificate **file**, for
+    servers with a private CA. It replaces the system trust store; the
+    host name is still verified.
   - `protocol` (string): WebSocket subprotocol to negotiate
   - `user_agent` (string): User-Agent header (default: "uwsc/1.0")
   - `on_connect` (function): Called when connection is established
@@ -208,14 +211,13 @@ if (conn) {
 }
 ```
 
-### Self-Signed Certificate Support
+### Private CA
 
 ```javascript
 let conn = ws.connect("wss://192.168.1.1:8443/ws", {
     ca_cert: "/path/to/server-ca.pem",
-    ssl_verify: false,  // Skip hostname verification for self-signed
     on_connect: function(conn) {
-        print("Connected to self-signed server\n");
+        print("Connected; the server certificate names 192.168.1.1\n");
     }
 });
 ```

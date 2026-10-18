@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <arpa/inet.h>
 
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -86,6 +87,39 @@ uwsc_ssl_init_client_ctx(void)
 	return true;
 }
 
+/**
+ * Tells whether a host is an IPv4 or IPv6 address literal.
+ *
+ * @param host  host part of the URL, without brackets
+ * @return      true for an address literal
+ */
+static bool
+host_is_address(const char *host)
+{
+	unsigned char buf[16];
+
+	return inet_pton(AF_INET, host, buf) == 1 || inet_pton(AF_INET6, host, buf) == 1;
+}
+
+/**
+ * Makes OpenSSL check the peer certificate against the host of the URL:
+ * an address literal against the IP SANs, a name against the DNS SANs.
+ *
+ * @param ssl   connection
+ * @param host  host part of the URL
+ * @return      false when the name cannot be set
+ */
+static bool
+ssl_verify_name_set(SSL *ssl, const char *host)
+{
+	X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
+
+	if (host_is_address(host))
+		return X509_VERIFY_PARAM_set1_ip_asc(param, host) == 1;
+
+	return X509_VERIFY_PARAM_set1_host(param, host, 0) == 1;
+}
+
 __hidden void *
 uwsc_ssl_create_client(uwsc_client_t *client)
 {
@@ -102,8 +136,10 @@ uwsc_ssl_create_client(uwsc_client_t *client)
 		return NULL;
 	}
 
-	/* Set default certificate paths */
-	SSL_CTX_set_default_verify_paths(ssl_ctx);
+	/* A custom CA is the only trust anchor: with the system store next to
+	 * it, any publicly trusted certificate would also pass */
+	if (!client->ca_cert_path)
+		SSL_CTX_set_default_verify_paths(ssl_ctx);
 
 	/* Set SSL mode for non-blocking I/O */
 	SSL_CTX_set_mode(ssl_ctx, SSL_MODE_ENABLE_PARTIAL_WRITE);
@@ -145,6 +181,15 @@ uwsc_ssl_create_client(uwsc_client_t *client)
 		SSL_set_verify(ssl, SSL_VERIFY_PEER, NULL);
 	} else {
 		SSL_set_verify(ssl, SSL_VERIFY_NONE, NULL);
+	}
+
+	/* The handshake itself checks the name, so a certificate for another
+	 * host fails before any data is sent */
+	if (client->ssl_verify && client->host && !ssl_verify_name_set(ssl, client->host)) {
+		uwsc_log_err(NULL, "Cannot set the expected name %s", client->host);
+		SSL_free(ssl);
+		SSL_CTX_free(ssl_ctx);
+		return NULL;
 	}
 
 	return ssl;
@@ -199,13 +244,6 @@ uwsc_ssl_verify_peer(uwsc_client_t *client)
 	if (!cert) {
 		uwsc_log_err(NULL, "No peer certificate presented");
 		return false;
-	}
-
-	/* Verify hostname if provided */
-	if (client->host) {
-		int match = X509_check_host(cert, client->host, strlen(client->host), 0, NULL);
-		X509_free(cert);
-		return match == 1;
 	}
 
 	X509_free(cert);
@@ -374,10 +412,8 @@ uwsc_client_ssl_connect(uwsc_client_t *client)
 		return true;
 	}
 
-	/* Additional hostname verification if ssl_verify is enabled */
-	/* Skip hostname verification when using custom CA (for self-signed certs) */
-	if (client->ssl_verify && !client->ca_cert_path && !uwsc_ssl_verify_peer(client)) {
-		uwsc_log_err(NULL, "SSL certificate hostname verification failed for %s", client->host);
+	if (client->ssl_verify && !uwsc_ssl_verify_peer(client)) {
+		uwsc_log_err(NULL, "SSL certificate verification failed for %s", client->host);
 		return false;
 	}
 
